@@ -27,6 +27,7 @@ from jsonschema import (
     _keywords,
     _legacy_keywords,
     _public,
+    _seal,
     _types,
     _typing,
     _utils,
@@ -524,6 +525,38 @@ def create(
 
             """
             return _public.public_errors(self, instance)
+
+        def seal_formats(self):
+            """
+            Return a validator with a fixed, sealed format configuration.
+
+            The schema, every resource reachable from it through
+            :kw:`$ref`, and the validator's format checker are copied and
+            fixed together, after confirming that every reachable
+            :kw:`format` is registered with the format checker.
+
+            The returned validator is of the same class and no longer
+            retrieves resources from the registry which this one uses;
+            `iter_errors`, `is_valid`, `validate` and `public_errors` all use
+            the sealed copies. Later changes to this validator's schema,
+            registry or format checker do not affect it -- call
+            ``seal_formats`` again to produce a fresh sealed validator.
+
+            Unlike an unsealed validator, which silently accepts any format
+            it does not recognize, sealing fails if any format -- including
+            one in a branch which a given instance does not select -- is
+            unregistered.
+
+            Raises:
+
+                `jsonschema.exceptions.FormatSealError`:
+
+                    if the schema is not Draft 2020-12, is invalid, uses
+                    :kw:`$dynamicRef`, references a resource which cannot be
+                    resolved, or uses an unregistered format.
+
+            """
+            return _seal.seal(self)
 
     evolve_fields = [
         (field.name, field.alias)

@@ -272,6 +272,17 @@ class PublicErrorsError(Exception):
     """
 
 
+class FormatSealError(Exception):
+    """
+    A validator's format support could not be sealed.
+
+    This is raised by `Validator.seal_formats` if the schema uses a draft
+    other than Draft 2020-12, is itself invalid, uses :kw:`$dynamicRef`,
+    contains a format which the validator's format checker has not
+    registered, or contains a reference which cannot be resolved.
+    """
+
+
 class UndefinedTypeCheck(Exception):
     """
     A type checker was asked to check a type it did not have registered.

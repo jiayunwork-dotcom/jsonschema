@@ -4,6 +4,7 @@ v4.26.0
 * Add ``Validator.public_errors``, which produces redacted, JSON compatible error reports suitable for forwarding to external support.
   Locations in the instance corresponding to schemas marked with ``{"x-private": true}`` are truncated to their outermost private path.
 * Add ``jsonschema --public-errors`` to the command line, which writes one public error report per instance to standard output.
+* Add ``Validator.seal_formats``, which verifies that every reachable ``format`` is registered with the validator's format checker, and returns a validator whose schema, referenced resources and format checker are fixed.
 
 v4.25.1
 =======

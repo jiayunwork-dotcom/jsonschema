@@ -337,7 +337,38 @@ Checker                    Notes
 .. _uri-template: https://pypi.org/pypi/uri-template/
 .. _webcolors: https://pypi.org/pypi/webcolors/
 
-The supported mechanism for ensuring these dependencies are present is again as shown above, not by directly installing the packages.
+.. _sealing formats:
+
+Sealing Formats
+~~~~~~~~~~~~~~~
+
+A `FormatChecker` silently accepts any format which it does not have a checker for, so a missing optional dependency -- or a typo in a :kw:`format` -- can make a schema accept instances you expected it to reject.
+
+To turn those silent gaps into errors, `Validator.seal_formats` confirms up front that every :kw:`format` reachable from the schema is registered, and returns a validator which uses frozen copies of the schema, the resources it references and the checker:
+
+.. doctest::
+
+    >>> from jsonschema import Draft202012Validator, FormatChecker
+    >>> checker = FormatChecker(formats=["email", "ipv4"])
+    >>> validator = Draft202012Validator(
+    ...     {"properties": {"mail": {"format": "email"}}},
+    ...     format_checker=checker,
+    ... ).seal_formats()
+    >>> validator.is_valid({"mail": "someone@example.com"})
+    True
+    >>> validator.is_valid({"mail": "not an email"})
+    False
+
+The check covers the root schema and every subschema reachable from it -- including branches of :kw:`anyOf`, :kw:`oneOf`, :kw:`if` / :kw:`then` / :kw:`else` which a given instance may not select -- together with anything reachable through :kw:`$ref`.
+Only referenced :kw:`$defs` are inspected.
+Schema structure is validated first, so an invalid schema is reported before any format is looked at, and checker functions themselves are never called.
+
+Because the sealed schema, resources and registered formats are fixed, mutating the original schema or checker, or updating the registry, affects only the *next* call to ``seal_formats``.
+The returned validator never retrieves resources from the original registry.
+
+``seal_formats`` supports Draft 2020-12 only, and raises `jsonschema.exceptions.FormatSealError` if the schema declares another draft, is invalid, uses :kw:`$dynamicRef`, contains a reference which cannot be resolved, or uses an unregistered format.
+
+
 
 .. autoclass:: FormatChecker
     :members:

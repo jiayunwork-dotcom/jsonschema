@@ -247,3 +247,30 @@ class Validator(Protocol):
                 report, in which case no report is returned.
 
         """
+
+    def seal_formats(self) -> Validator:
+        """
+        Return a validator whose format configuration is fixed and checked.
+
+        The validator's schema, every resource reachable from it through
+        :kw:`$ref`, and the registered format checkers are copied and
+        frozen together, after confirming that every reachable
+        :kw:`format` -- including those in branches an instance may not
+        select -- is registered with the validator's format checker.
+
+        The returned validator satisfies the same protocol, and uses the
+        sealed copies for `iter_errors`, `is_valid`, `validate` and
+        `public_errors`. It never retrieves resources from the registry
+        which was used to create this validator, and later changes to the
+        original schema, registry or format checker affect only a subsequent
+        call to ``seal_formats``.
+
+        Raises:
+
+            `jsonschema.exceptions.FormatSealError`:
+
+                if the schema is not Draft 2020-12, is not a valid schema,
+                uses :kw:`$dynamicRef`, contains a reference which cannot be
+                resolved, or uses a :kw:`format` with no registered checker.
+
+        """
