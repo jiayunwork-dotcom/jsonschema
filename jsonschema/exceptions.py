@@ -262,6 +262,16 @@ class _WrappedReferencingError(_RefResolutionError, _Unresolvable):  # pragma: n
         return f"{self._wrapped.__class__.__name__}: {self._wrapped}"
 
 
+class PublicErrorsError(Exception):
+    """
+    Public error diagnostics could not be produced for an instance.
+
+    This is raised when a reference used while collecting public errors
+    cannot be resolved, in which case no report is returned for that
+    instance.
+    """
+
+
 class UndefinedTypeCheck(Exception):
     """
     A type checker was asked to check a type it did not have registered.

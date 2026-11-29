@@ -9,7 +9,6 @@ raised or returned, depending on which method or function is used.
 
 .. autoexception:: ValidationError
     :noindex:
-
     The information carried by an error roughly breaks down into:
 
     ===============  =================  ========================
@@ -127,6 +126,24 @@ raised.
     :noindex:
 
     The same attributes are present as for `ValidationError`\s.
+
+
+Public Error Reports
+--------------------
+
+When errors must be shared outside of the process which produced them, use
+`jsonschema.protocols.Validator.public_errors` instead of `iter_errors`.
+It returns JSON compatible dictionaries holding only each error's path,
+keyword and nested context, with ``{"x-private": true}`` schema locations
+redacted.
+See :ref:`public-errors` in the validation documentation for details.
+
+If a reference cannot be resolved while producing such a report, a
+`PublicErrorsError` is raised, since no report is available for that
+instance.
+
+.. autoexception:: PublicErrorsError
+    :noindex:
 
 
 These attributes can be clarified with a short example:

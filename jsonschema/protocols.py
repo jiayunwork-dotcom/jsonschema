@@ -228,3 +228,22 @@ class Validator(Protocol):
         ... )
         Draft7Validator(schema=..., format_checker=None)
         """
+
+    def public_errors(self, instance: Any) -> list[dict[str, Any]]:
+        """
+        Return a redacted report of the errors for the given instance.
+
+        Each error is a JSON compatible dictionary with only a ``path``,
+        a ``keyword`` (or `None`) and a list of nested ``context`` errors.
+        Locations hidden by ``{"x-private": true}`` schemas are truncated to
+        their outermost private path, and no messages, instances or schemas
+        are ever included.
+
+        Raises:
+
+            `jsonschema.exceptions.PublicErrorsError`:
+
+                if a reference could not be resolved while collecting the
+                report, in which case no report is returned.
+
+        """

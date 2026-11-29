@@ -26,6 +26,7 @@ from jsonschema import (
     _format,
     _keywords,
     _legacy_keywords,
+    _public,
     _types,
     _typing,
     _utils,
@@ -499,6 +500,30 @@ def create(
 
             error = next(self.iter_errors(instance), None)
             return error is None
+
+        def public_errors(self, instance):
+            """
+            Return a redacted report of the errors for ``instance``.
+
+            Unlike `iter_errors`, the returned value is a list of JSON
+            compatible dictionaries, each containing only a ``path``, the
+            failed ``keyword`` (or `None`) and any nested ``context``. In
+            particular no messages, instances or schemas are included, so
+            that reports can be shared with external support.
+
+            Schema locations marked with ``{"x-private": true}`` have their
+            corresponding instance locations (and descendants) redacted to
+            the outermost private path.
+
+            Raises:
+
+                `jsonschema.exceptions.PublicErrorsError`:
+
+                    if a reference could not be resolved while collecting
+                    the report, in which case no report is returned.
+
+            """
+            return _public.public_errors(self, instance)
 
     evolve_fields = [
         (field.name, field.alias)

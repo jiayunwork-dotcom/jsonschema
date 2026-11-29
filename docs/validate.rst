@@ -168,6 +168,92 @@ Draft 2020-12 meta-schema, you could use:
     Draft202012Validator.check_schema(schema)
 
 
+.. _public-errors:
+
+Public Error Reports
+--------------------
+
+Validation errors normally carry human readable messages, along with the
+offending instance and schema.
+When errors are to be forwarded to external support tooling however, that
+information may be sensitive, so ``jsonschema`` can instead produce a
+*public* (redacted) report.
+Each entry in the report is a JSON compatible dictionary containing only:
+
+``path``
+    The absolute path to the offending location in the instance, as a list of
+    string keys and integer indexes.
+
+``keyword``
+    The name of the failed validation keyword, or `None` if there is none
+    (for example for a ``false`` schema).
+
+``context``
+    A list of nested errors of the same shape, if the error was caused by
+    errors in subschemas.
+
+No messages, instances, schemas or exception causes are ever included.
+
+.. testcode::
+
+    from jsonschema import Draft202012Validator
+
+    schema = {
+        "properties": {
+            "name": {"type": "string"},
+            "email": {"type": "string"},
+        },
+    }
+    validator = Draft202012Validator(schema)
+    print(validator.public_errors({"name": 12}))
+
+.. testoutput::
+
+    [{'path': ['name'], 'keyword': 'type', 'context': []}]
+
+
+Private Subschemas
+~~~~~~~~~~~~~~~~~~
+
+Schemas may mark locations as private by adding ``x-private: true``:
+
+.. testcode::
+
+    schema = {
+        "properties": {
+            "name": {"type": "string"},
+            "diagnostics": {"x-private": True, "type": "string"},
+        },
+    }
+    validator = Draft202012Validator(schema)
+    print(validator.public_errors({"diagnostics": 12}))
+
+.. testoutput::
+
+    [{'path': ['diagnostics'], 'keyword': None, 'context': []}]
+
+Errors whose path falls within a private location (or any of its
+descendants) are truncated to the outermost private location, and have a
+``keyword`` of `None` and an empty ``context``.
+The marked locations are found by following :kw:`properties`,
+:kw:`patternProperties`, :kw:`prefixItems`, :kw:`items` (after any
+:kw:`prefixItems`), :kw:`allOf`, :kw:`anyOf`, :kw:`oneOf` and :kw:`$ref`
+(using the same registry and resolver as validation).
+A location is redacted if *any* branch which applies to it is marked, even
+if that branch failed validation or was never reached.
+Finding markers never runs format checkers.
+
+If a reference cannot be resolved while producing a report,
+`jsonschema.exceptions.PublicErrorsError` is raised with the message
+``public diagnostics unavailable``, and no report is returned.
+
+.. note::
+
+    ``x-private`` is not a standard JSON Schema keyword.
+    Schemas using it will need to allow unknown keywords (which is the
+    default for JSON Schema).
+
+
 .. _validating formats:
 
 Validating Formats

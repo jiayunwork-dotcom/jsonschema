@@ -14,8 +14,12 @@ import warnings
 
 from attrs import define, field
 
-from jsonschema.exceptions import SchemaError
-from jsonschema.validators import _RefResolver, validator_for
+from jsonschema.exceptions import PublicErrorsError, SchemaError
+from jsonschema.validators import (
+    Draft202012Validator,
+    _RefResolver,
+    validator_for,
+)
 
 warnings.warn(
     (
@@ -187,6 +191,17 @@ parser.add_argument(
     """,
 )
 parser.add_argument(
+    "--public-errors",
+    action="store_true",
+    help="""
+        report errors without any private information (messages, instances
+        or schemas), writing a JSON list of redacted errors to standard
+        output for each instance. Errors from instance locations hidden by
+        an {"x-private": true} schema are truncated to their outermost
+        private location. Only Draft 2020-12 schemas are supported.
+    """,
+)
+parser.add_argument(
     "--base-uri",
     help="""
         a base URI to assign to the provided schema, even if it does not
@@ -213,6 +228,10 @@ def parse_args(args):  # noqa: D103
         )
     if arguments["output"] == "plain" and arguments["error_format"] is None:
         arguments["error_format"] = "{error.instance}: {error.message}\n"
+    if arguments.get("public_errors") and arguments["validator"] is not None:
+        raise parser.error(
+            "--public-errors cannot be used with --validator",
+        )
     return arguments
 
 
@@ -225,6 +244,17 @@ def _validate_instance(instance_path, instance, validator, outputter):
     if not invalid:
         outputter.validation_success(instance_path=instance_path)
     return invalid
+
+
+def _public_instance(instance, validator, stdout, stderr):
+    try:
+        errors = validator.public_errors(instance)
+    except PublicErrorsError:
+        stderr.write("public diagnostics unavailable\n")
+        return 1
+
+    stdout.write(json.dumps(errors) + "\n")
+    return 1 if errors else 0
 
 
 def main(args=sys.argv[1:]):  # noqa: D103
@@ -246,6 +276,14 @@ def run(arguments, stdout=sys.stdout, stderr=sys.stderr, stdin=sys.stdin):  # no
     Validator = arguments["validator"]
     if Validator is None:
         Validator = validator_for(schema)
+
+    if arguments.get("public_errors") and (
+        Validator is not Draft202012Validator
+    ):
+        stderr.write(
+            "public errors only support Draft 2020-12 schemas\n",
+        )
+        return 1
 
     try:
         Validator.check_schema(schema)
@@ -282,11 +320,19 @@ def run(arguments, stdout=sys.stdout, stderr=sys.stderr, stdin=sys.stdin):  # no
         except _CannotLoadFile:
             exit_code = 1
         else:
-            exit_code |= _validate_instance(
-                instance_path=each,
-                instance=instance,
-                validator=validator,
-                outputter=outputter,
-            )
+            if arguments.get("public_errors"):
+                exit_code |= _public_instance(
+                    instance=instance,
+                    validator=validator,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+            else:
+                exit_code |= _validate_instance(
+                    instance_path=each,
+                    instance=instance,
+                    validator=validator,
+                    outputter=outputter,
+                )
 
     return exit_code

@@ -825,6 +825,111 @@ class TestCLI(TestCase):
             stderr="",
         )
 
+    def public_schema(self):
+        return json.dumps({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+                "public": {"type": "integer"},
+                "secret": {"x-private": True, "type": "integer"},
+            },
+        })
+
+    def test_public_errors_outputs_one_list_per_instance(self):
+        self.assertOutputs(
+            files=dict(
+                some_schema=self.public_schema(),
+                first_instance=json.dumps({"public": "x"}),
+                second_instance=json.dumps({"public": 1}),
+            ),
+            argv=[
+                "--public-errors",
+                "-i", "first_instance",
+                "-i", "second_instance",
+                "some_schema",
+            ],
+            exit_code=1,
+            stdout="""\
+                [{"path": ["public"], "keyword": "type", "context": []}]
+                []
+            """,
+        )
+
+    def test_public_errors_redacts_private_locations(self):
+        self.assertOutputs(
+            files=dict(
+                some_schema=self.public_schema(),
+                some_instance=json.dumps({"secret": "x"}),
+            ),
+            argv=["--public-errors", "-i", "some_instance", "some_schema"],
+            exit_code=1,
+            stdout='[{"path": ["secret"], "keyword": null, "context": []}]\n',
+        )
+
+    def test_public_errors_of_a_valid_instance_exits_zero(self):
+        self.assertOutputs(
+            files=dict(
+                some_schema=self.public_schema(),
+                some_instance=json.dumps({"public": 1}),
+            ),
+            argv=["--public-errors", "-i", "some_instance", "some_schema"],
+            stdout="[]\n",
+        )
+
+    def test_public_errors_does_not_use_the_normal_formatters(self):
+        self.assertOutputs(
+            files=dict(
+                some_schema=self.public_schema(),
+                some_instance=json.dumps({"public": "x"}),
+            ),
+            argv=[
+                "--public-errors",
+                "-i", "some_instance",
+                "some_schema",
+            ],
+            exit_code=1,
+            stdout="""\
+                [{"path": ["public"], "keyword": "type", "context": []}]
+            """,
+            stderr="",
+        )
+
+    def test_public_errors_continues_past_unresolvable_references(self):
+        schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "https://nowhere.invalid/x",
+        }
+        self.assertOutputs(
+            files=dict(
+                some_schema=json.dumps(schema),
+                some_instance="12",
+            ),
+            argv=[
+                "--public-errors",
+                "-i", "some_instance",
+                "-i", "some_instance",
+                "some_schema",
+            ],
+            exit_code=1,
+            stdout="",
+            stderr="""\
+                public diagnostics unavailable
+                public diagnostics unavailable
+            """,
+        )
+
+    def test_public_errors_rejects_non_2020_12_schemas(self):
+        schema = json.dumps({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "integer",
+        })
+        self.assertOutputs(
+            files=dict(some_schema=schema, some_instance="12"),
+            argv=["--public-errors", "-i", "some_instance", "some_schema"],
+            exit_code=1,
+            stdout="",
+            stderr="public errors only support Draft 2020-12 schemas\n",
+        )
+
 
 class TestParser(TestCase):
 
@@ -874,6 +979,18 @@ class TestParser(TestCase):
         )
         self.assertIn(
             "--error-format can only be used with --output plain",
+            stderr,
+        )
+        self.assertFalse(stdout)
+
+    def test_public_errors_with_a_validator(self):
+        stdout, stderr = self.cli_output_for(
+            "--public-errors",
+            "--validator", "Draft7Validator",
+            "mem://some/schema",
+        )
+        self.assertIn(
+            "--public-errors cannot be used with --validator",
             stderr,
         )
         self.assertFalse(stdout)
