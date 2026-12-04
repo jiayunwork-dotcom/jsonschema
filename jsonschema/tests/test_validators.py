@@ -1993,6 +1993,308 @@ class TestDraft202012Validator(ValidatorTestMixin, TestCase):
     invalid = {"type": "integer"}, "foo"
 
 
+class TestMemoizedConditions(TestCase):
+    """
+    Within one validation run, ``if`` conditions and ``contains`` items are
+    evaluated at most once at each (schema location, instance location),
+    even when the result is also needed to compute unevaluated properties
+    or items.
+
+    The callbacks below deliberately return a different answer per call, so
+    any repeated evaluation would produce an inconsistent result.
+    """
+
+    Validator = validators.Draft202012Validator
+
+    def flaky_checker(self, name="flaky"):
+        checker = FormatChecker()
+        calls = []
+
+        @checker.checks(name)
+        def check(value):
+            calls.append(value)
+            # Odd-numbered calls succeed, even-numbered calls fail.
+            return len(calls) % 2 == 1
+
+        return checker, calls
+
+    def test_if_is_evaluated_once_with_unevaluatedProperties(self):
+        checker, calls = self.flaky_checker()
+        schema = {
+            "type": "object",
+            "properties": {"foo": {"const": 1}},
+            "if": {"properties": {"foo": {"format": "flaky"}}},
+            "then": {"properties": {"bar": {"const": 2}}},
+            "else": {"properties": {"baz": {"const": 3}}},
+            "unevaluatedProperties": False,
+        }
+        validator = self.Validator(schema, format_checker=checker)
+
+        errors = list(validator.iter_errors({"foo": 1, "bar": 2, "baz": 3}))
+
+        # The single (first, successful) result picks the then branch, so
+        # only `baz` is reported unevaluated.
+        self.assertEqual(calls, [1])
+        self.assertEqual(
+            [error.message for error in errors],
+            ["Unevaluated properties are not allowed ('baz' was unexpected)"],
+        )
+
+    def test_unevaluatedProperties_before_if_uses_the_same_result(self):
+        checker, calls = self.flaky_checker()
+        schema = {
+            "unevaluatedProperties": False,
+            "else": {"properties": {"baz": {"const": 3}}},
+            "if": {"properties": {"foo": {"format": "flaky"}}},
+            "then": {"properties": {"bar": {"const": 2}}},
+            "properties": {"foo": {"const": 1}},
+            "type": "object",
+        }
+        validator = self.Validator(schema, format_checker=checker)
+
+        errors = list(
+            validator.iter_errors({"foo": 1, "bar": 2, "baz": 3}),
+        )
+
+        self.assertEqual(calls, [1])
+        self.assertEqual(
+            [error.message for error in errors],
+            ["Unevaluated properties are not allowed ('baz' was unexpected)"],
+        )
+
+    def test_else_branch_uses_the_memoized_result(self):
+        checker = FormatChecker()
+
+        @checker.checks("flaky")
+        def check(value):
+            return False  # always take the else branch
+
+        schema = {
+            "properties": {"foo": {}},
+            "if": {"properties": {"foo": {"format": "flaky"}}},
+            "then": {"properties": {"bar": {"const": 2}}},
+            "else": {"properties": {"baz": {"const": 3}}},
+            "unevaluatedProperties": False,
+        }
+        validator = self.Validator(schema, format_checker=checker)
+        errors = list(validator.iter_errors({"foo": 1, "bar": 2, "baz": 3}))
+
+        self.assertEqual(
+            [error.message for error in errors],
+            ["Unevaluated properties are not allowed ('bar' was unexpected)"],
+        )
+
+    def test_contains_index_is_evaluated_once_with_unevaluatedItems(self):
+        checker, calls = self.flaky_checker()
+        schema = {
+            "type": "array",
+            "contains": {"format": "flaky"},
+            "unevaluatedItems": False,
+        }
+        validator = self.Validator(schema, format_checker=checker)
+
+        errors = list(validator.iter_errors(["a", "b", "c"]))
+
+        # Three indices, each checked once: results True, False, True.
+        self.assertEqual(calls, ["a", "b", "c"])
+        self.assertEqual(
+            [error.message for error in errors],
+            ["Unevaluated items are not allowed ('b' was unexpected)"],
+        )
+
+    def test_contains_match_count_uses_the_memoized_results(self):
+        checker, calls = self.flaky_checker()
+        schema = {
+            "contains": {"format": "flaky"},
+            "minContains": 2,
+            "unevaluatedItems": False,
+        }
+        validator = self.Validator(schema, format_checker=checker)
+
+        errors = list(validator.iter_errors(["a", "b", "c", "d"]))
+
+        self.assertEqual(calls, ["a", "b", "c", "d"])
+        # Matches are indices 0 and 2; no minContains error, and the
+        # unevaluated indices agree with the same results.
+        self.assertEqual(
+            [error.message for error in errors],
+            ["Unevaluated items are not allowed ('b', 'd' were unexpected)"],
+        )
+
+    def test_unevaluatedItems_before_contains_uses_the_same_result(self):
+        checker, calls = self.flaky_checker()
+        schema = {
+            "unevaluatedItems": False,
+            "contains": {"format": "flaky"},
+        }
+        errors = list(
+            self.Validator(schema, format_checker=checker).iter_errors(
+                ["a", "b", "c"],
+            ),
+        )
+        self.assertEqual(calls, ["a", "b", "c"])
+        self.assertEqual(
+            [error.message for error in errors],
+            ["Unevaluated items are not allowed ('b' was unexpected)"],
+        )
+
+    def test_equal_values_at_different_locations_are_judged_separately(self):
+        checker, calls = self.flaky_checker()
+        schema = {
+            "properties": {
+                "a": {
+                    "if": {"format": "flaky"},
+                    "then": {"const": "x"},
+                },
+                "b": {
+                    "if": {"format": "flaky"},
+                    "then": {"const": "x"},
+                },
+            },
+        }
+        errors = list(
+            self.Validator(schema, format_checker=checker).iter_errors(
+                {"a": "x", "b": "x"},
+            ),
+        )
+        self.assertEqual(calls, ["x", "x"])
+        self.assertEqual(errors, [])
+
+    def test_same_subschema_via_two_references_is_judged_separately(self):
+        checker, calls = self.flaky_checker()
+        schema = {
+            "$defs": {
+                "cond": {"if": {"format": "flaky"}, "then": {"const": "x"}},
+            },
+            "properties": {
+                "a": {"$ref": "#/$defs/cond"},
+                "b": {"$ref": "#/$defs/cond"},
+            },
+        }
+        errors = list(
+            self.Validator(schema, format_checker=checker).iter_errors(
+                {"a": "x", "b": "x"},
+            ),
+        )
+        self.assertEqual(calls, ["x", "x"])
+        self.assertEqual(errors, [])
+
+    def test_conditions_used_neither_for_validation_nor_evaluation_skip(self):
+        checker, calls = self.flaky_checker()
+        # An `if` with no then/else, and no unevaluated-* keyword: the
+        # condition's result cannot influence anything, so it never runs.
+        schema = {"properties": {"foo": {"if": {"format": "flaky"}}}}
+        list(
+            self.Validator(schema, format_checker=checker).iter_errors(
+                {"foo": 1},
+            ),
+        )
+        self.assertEqual(calls, [])
+
+    def test_each_public_call_re_evaluates(self):
+        checker, calls = self.flaky_checker()
+        schema = {
+            "if": {"format": "flaky"},
+            "then": {},
+            "unevaluatedProperties": False,
+        }
+        validator = self.Validator(schema, format_checker=checker)
+
+        validator.is_valid(1)
+        self.assertTrue(validator.is_valid(1))
+        validator.validate(1)
+        validator.public_errors(1)
+        self.assertEqual(calls, [1, 1, 1, 1])
+
+    def test_interleaved_iterators_keep_separate_results(self):
+        checker, calls = self.flaky_checker()
+        schema = {
+            "properties": {"foo": {"const": 1}},
+            "if": {"properties": {"foo": {"format": "flaky"}}},
+            "then": {"properties": {"bar": {"const": 2}}},
+            "else": {"properties": {"baz": {"const": 3}}},
+            "unevaluatedProperties": False,
+        }
+        validator = self.Validator(schema, format_checker=checker)
+        instance = {"foo": 1, "bar": 2, "baz": 3}
+
+        first = validator.iter_errors(instance)
+        first_error = next(first)
+        second = validator.iter_errors(instance)
+        second_error = next(second)
+
+        self.assertIn("'baz'", first_error.message)  # call 1: True
+        self.assertIn("'bar'", second_error.message)  # call 2: False
+        self.assertEqual(list(first), [])
+        self.assertEqual(list(second), [])
+        self.assertEqual(calls, [1, 1])
+
+    def test_closing_an_iterator_does_not_affect_later_calls(self):
+        checker, calls = self.flaky_checker()
+        schema = {"contains": {"format": "flaky"}}
+        validator = self.Validator(schema, format_checker=checker)
+
+        iterator = validator.iter_errors([1, 2])
+        iterator.close()
+        self.assertEqual(calls, [])
+
+        list(validator.iter_errors([1, 2]))
+        self.assertEqual(calls, [1, 2])
+
+    def test_callback_exception_does_not_poison_later_calls(self):
+        checker = FormatChecker()
+        calls = []
+
+        class Boom(Exception):
+            pass
+
+        @checker.checks("boom")
+        def check(value):
+            calls.append(value)
+            raise Boom
+
+        schema = {
+            "if": {"format": "boom"},
+            "then": {},
+            "unevaluatedProperties": False,
+        }
+        validator = self.Validator(schema, format_checker=checker)
+
+        with self.assertRaises(Boom):
+            list(validator.iter_errors({}))
+        with self.assertRaises(Boom):
+            list(validator.iter_errors({}))
+        self.assertEqual(calls, [{}, {}])
+
+    def test_declared_raises_still_follows_format_checker_rules(self):
+        checker = FormatChecker()
+        failure = ValueError("nope")
+
+        @checker.checks("boom", raises=ValueError)
+        def check(value):
+            raise failure
+
+        validator = self.Validator(
+            {"format": "boom"}, format_checker=checker,
+        )
+        errors = list(validator.iter_errors("x"))
+        self.assertEqual(len(errors), 1)
+        self.assertIs(errors[0].cause, failure)
+
+    def test_other_drafts_do_not_memoize(self):
+        # Draft 7 supports `if` but not unevaluated annotations; its
+        # behavior is unchanged and the condition is re-evaluated each time
+        # it is needed.
+        checker, calls = self.flaky_checker()
+        schema = {
+            "if": {"format": "flaky"},
+            "then": {},
+        }
+        validator = validators.Draft7Validator(schema, format_checker=checker)
+        list(validator.iter_errors(1))
+        self.assertEqual(calls, [1])
+
+
 class TestLatestValidator(TestCase):
     """
     These really apply to multiple versions but are easiest to test on one.

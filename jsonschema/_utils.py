@@ -181,16 +181,36 @@ def uniq(container):
     return True
 
 
-def find_evaluated_item_indexes_by_schema(validator, instance, schema):
+def find_evaluated_item_indexes_by_schema(
+    validator, instance, schema, schema_path=None,
+):
     """
     Get all indexes of items that get evaluated under the current schema.
 
     Covers all keywords related to unevaluatedItems: items, prefixItems, if,
-    then, else, contains, unevaluatedItems, allOf, oneOf, anyOf
+    then, else, contains, unevaluatedItems, allOf, oneOf, anyOf.
+
+    Conditional keywords (``if`` and ``contains``) are checked through the
+    per-validation-run memoization held by the validator, so that the same
+    condition at the same instance location is never evaluated twice within
+    a single validation run -- the result already produced while validating
+    is reused here, and vice versa.
     """
     if validator.is_type(schema, "boolean"):
         return []
+    if schema_path is None:
+        schema_path = validator._schema_path
     evaluated_indexes = []
+
+    def located(subschema, *location, index=None):
+        instance_path = validator._instance_path
+        if index is not None:
+            instance_path = (*instance_path, index)
+        return validator.evolve(
+            schema=subschema,
+            _schema_path=(*schema_path, *location),
+            _instance_path=instance_path,
+        )
 
     if "items" in schema:
         return list(range(len(instance)))
@@ -198,28 +218,34 @@ def find_evaluated_item_indexes_by_schema(validator, instance, schema):
     ref = schema.get("$ref")
     if ref is not None:
         resolved = validator._resolver.lookup(ref)
+        ref_path = (*schema_path, "$ref", ref)
         evaluated_indexes.extend(
             find_evaluated_item_indexes_by_schema(
                 validator.evolve(
                     schema=resolved.contents,
                     _resolver=resolved.resolver,
+                    _schema_path=ref_path,
                 ),
                 instance,
                 resolved.contents,
+                schema_path=ref_path,
             ),
         )
 
     dynamicRef = schema.get("$dynamicRef")
     if dynamicRef is not None:
         resolved = validator._resolver.lookup(dynamicRef)
+        ref_path = (*schema_path, "$dynamicRef", dynamicRef)
         evaluated_indexes.extend(
             find_evaluated_item_indexes_by_schema(
                 validator.evolve(
                     schema=resolved.contents,
                     _resolver=resolved.resolver,
+                    _schema_path=ref_path,
                 ),
                 instance,
                 resolved.contents,
+                schema_path=ref_path,
             ),
         )
 
@@ -227,74 +253,136 @@ def find_evaluated_item_indexes_by_schema(validator, instance, schema):
         evaluated_indexes += list(range(len(schema["prefixItems"])))
 
     if "if" in schema:
-        if validator.evolve(schema=schema["if"]).is_valid(instance):
+        if_path = (*schema_path, "if")
+        if validator.evaluate_if(
+            schema["if"], instance, schema_path=if_path,
+        ):
             evaluated_indexes += find_evaluated_item_indexes_by_schema(
-                validator, instance, schema["if"],
+                located(schema["if"], "if"),
+                instance,
+                schema["if"],
+                schema_path=if_path,
             )
             if "then" in schema:
+                then_path = (*schema_path, "then")
                 evaluated_indexes += find_evaluated_item_indexes_by_schema(
-                    validator, instance, schema["then"],
+                    located(schema["then"], "then"),
+                    instance,
+                    schema["then"],
+                    schema_path=then_path,
                 )
         elif "else" in schema:
+            else_path = (*schema_path, "else")
             evaluated_indexes += find_evaluated_item_indexes_by_schema(
-                validator, instance, schema["else"],
+                located(schema["else"], "else"),
+                instance,
+                schema["else"],
+                schema_path=else_path,
             )
 
-    for keyword in ["contains", "unevaluatedItems"]:
-        if keyword in schema:
-            for k, v in enumerate(instance):
-                if validator.evolve(schema=schema[keyword]).is_valid(v):
-                    evaluated_indexes.append(k)
+    if "contains" in schema:
+        contains_path = (*schema_path, "contains")
+        for k, v in enumerate(instance):
+            if validator.evaluate_contains(
+                contains_schema=schema["contains"],
+                item=v,
+                schema_path=contains_path,
+                index=k,
+            ):
+                evaluated_indexes.append(k)
+
+    if "unevaluatedItems" in schema:
+        for k, v in enumerate(instance):
+            if located(
+                schema["unevaluatedItems"],
+                "unevaluatedItems",
+                index=k,
+            ).is_valid(v):
+                evaluated_indexes.append(k)
 
     for keyword in ["allOf", "oneOf", "anyOf"]:
         if keyword in schema:
-            for subschema in schema[keyword]:
-                errs = next(validator.descend(instance, subschema), None)
+            for index, subschema in enumerate(schema[keyword]):
+                location = (keyword, index)
+                errs = next(
+                    validator.descend(
+                        instance, subschema, _location=location,
+                    ),
+                    None,
+                )
                 if errs is None:
+                    sub_path = (*schema_path, *location)
                     evaluated_indexes += find_evaluated_item_indexes_by_schema(
-                        validator, instance, subschema,
+                        located(subschema, *location),
+                        instance,
+                        subschema,
+                        schema_path=sub_path,
                     )
 
     return evaluated_indexes
 
 
-def find_evaluated_property_keys_by_schema(validator, instance, schema):
+def find_evaluated_property_keys_by_schema(
+    validator, instance, schema, schema_path=None,
+):
     """
     Get all keys of items that get evaluated under the current schema.
 
     Covers all keywords related to unevaluatedProperties: properties,
     additionalProperties, unevaluatedProperties, patternProperties,
-    dependentSchemas, allOf, oneOf, anyOf, if, then, else
+    dependentSchemas, allOf, oneOf, anyOf, if, then, else.
+
+    As with `find_evaluated_item_indexes_by_schema`, ``if`` conditions are
+    looked up through the validator's per-validation-run memoization rather
+    than re-evaluated.
     """
     if validator.is_type(schema, "boolean"):
         return []
+    if schema_path is None:
+        schema_path = validator._schema_path
     evaluated_keys = []
+
+    def located(subschema, *location, key=None):
+        instance_path = validator._instance_path
+        if key is not None:
+            instance_path = (*instance_path, key)
+        return validator.evolve(
+            schema=subschema,
+            _schema_path=(*schema_path, *location),
+            _instance_path=instance_path,
+        )
 
     ref = schema.get("$ref")
     if ref is not None:
         resolved = validator._resolver.lookup(ref)
+        ref_path = (*schema_path, "$ref", ref)
         evaluated_keys.extend(
             find_evaluated_property_keys_by_schema(
                 validator.evolve(
                     schema=resolved.contents,
                     _resolver=resolved.resolver,
+                    _schema_path=ref_path,
                 ),
                 instance,
                 resolved.contents,
+                schema_path=ref_path,
             ),
         )
 
     dynamicRef = schema.get("$dynamicRef")
     if dynamicRef is not None:
         resolved = validator._resolver.lookup(dynamicRef)
+        ref_path = (*schema_path, "$dynamicRef", dynamicRef)
         evaluated_keys.extend(
             find_evaluated_property_keys_by_schema(
                 validator.evolve(
                     schema=resolved.contents,
                     _resolver=resolved.resolver,
+                    _schema_path=ref_path,
                 ),
                 instance,
                 resolved.contents,
+                schema_path=ref_path,
             ),
         )
 
@@ -305,11 +393,16 @@ def find_evaluated_property_keys_by_schema(validator, instance, schema):
     for keyword in ["additionalProperties", "unevaluatedProperties"]:
         if (subschema := schema.get(keyword)) is None:
             continue
-        evaluated_keys += (
-            key
-            for key, value in instance.items()
-            if is_valid(validator.descend(value, subschema))
-        )
+        for key, value in instance.items():
+            if is_valid(
+                validator.descend(
+                    value,
+                    subschema,
+                    path=key,
+                    _location=(keyword,),
+                ),
+            ):
+                evaluated_keys.append(key)
 
     if "patternProperties" in schema:
         for property in instance:
@@ -321,30 +414,57 @@ def find_evaluated_property_keys_by_schema(validator, instance, schema):
         for property, subschema in schema["dependentSchemas"].items():
             if property not in instance:
                 continue
+            sub_path = (*schema_path, "dependentSchemas", property)
             evaluated_keys += find_evaluated_property_keys_by_schema(
-                validator, instance, subschema,
+                located(subschema, "dependentSchemas", property),
+                instance,
+                subschema,
+                schema_path=sub_path,
             )
 
     for keyword in ["allOf", "oneOf", "anyOf"]:
-        for subschema in schema.get(keyword, []):
-            if not is_valid(validator.descend(instance, subschema)):
+        for index, subschema in enumerate(schema.get(keyword, [])):
+            location = (keyword, index)
+            if not is_valid(
+                validator.descend(
+                    instance, subschema, _location=location,
+                ),
+            ):
                 continue
+            sub_path = (*schema_path, *location)
             evaluated_keys += find_evaluated_property_keys_by_schema(
-                validator, instance, subschema,
+                located(subschema, *location),
+                instance,
+                subschema,
+                schema_path=sub_path,
             )
 
     if "if" in schema:
-        if validator.evolve(schema=schema["if"]).is_valid(instance):
+        if_path = (*schema_path, "if")
+        if validator.evaluate_if(
+            schema["if"], instance, schema_path=if_path,
+        ):
             evaluated_keys += find_evaluated_property_keys_by_schema(
-                validator, instance, schema["if"],
+                located(schema["if"], "if"),
+                instance,
+                schema["if"],
+                schema_path=if_path,
             )
             if "then" in schema:
+                then_path = (*schema_path, "then")
                 evaluated_keys += find_evaluated_property_keys_by_schema(
-                    validator, instance, schema["then"],
+                    located(schema["then"], "then"),
+                    instance,
+                    schema["then"],
+                    schema_path=then_path,
                 )
         elif "else" in schema:
+            else_path = (*schema_path, "else")
             evaluated_keys += find_evaluated_property_keys_by_schema(
-                validator, instance, schema["else"],
+                located(schema["else"], "else"),
+                instance,
+                schema["else"],
+                schema_path=else_path,
             )
 
     return evaluated_keys

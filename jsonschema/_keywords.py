@@ -21,7 +21,11 @@ def patternProperties(validator, patternProperties, instance, schema):
         for k, v in instance.items():
             if re.search(pattern, k):
                 yield from validator.descend(
-                    v, subschema, path=k, schema_path=pattern,
+                    v,
+                    subschema,
+                    path=k,
+                    schema_path=pattern,
+                    _location=("patternProperties", pattern),
                 )
 
 
@@ -30,7 +34,11 @@ def propertyNames(validator, propertyNames, instance, schema):
         return
 
     for property in instance:
-        yield from validator.descend(instance=property, schema=propertyNames)
+        yield from validator.descend(
+            instance=property,
+            schema=propertyNames,
+            _location=("propertyNames",),
+        )
 
 
 def additionalProperties(validator, aP, instance, schema):
@@ -41,7 +49,12 @@ def additionalProperties(validator, aP, instance, schema):
 
     if validator.is_type(aP, "object"):
         for extra in extras:
-            yield from validator.descend(instance[extra], aP, path=extra)
+            yield from validator.descend(
+                instance[extra],
+                aP,
+                path=extra,
+                _location=("additionalProperties",),
+            )
     elif not aP and extras:
         if "patternProperties" in schema:
             verb = "does" if len(extras) == 1 else "do"
@@ -79,6 +92,7 @@ def items(validator, items, instance, schema):
                 instance=instance[index],
                 schema=items,
                 path=index,
+                _location=("items",),
             )
 
 
@@ -95,10 +109,15 @@ def contains(validator, contains, instance, schema):
     min_contains = schema.get("minContains", 1)
     max_contains = schema.get("maxContains", len(instance))
 
-    contains_validator = validator.evolve(schema=contains)
+    contains_schema_path = (*validator._schema_path, "contains")
 
-    for each in instance:
-        if contains_validator.is_valid(each):
+    for index, each in enumerate(instance):
+        if validator.evaluate_contains(
+            contains_schema=contains,
+            item=each,
+            schema_path=contains_schema_path,
+            index=index,
+        ):
             matches += 1
             if matches > max_contains:
                 yield ValidationError(
@@ -262,7 +281,10 @@ def dependentSchemas(validator, dependentSchemas, instance, schema):
         if property not in instance:
             continue
         yield from validator.descend(
-            instance, dependency, schema_path=property,
+            instance,
+            dependency,
+            schema_path=property,
+            _location=("dependentSchemas", property),
         )
 
 
@@ -298,6 +320,7 @@ def properties(validator, properties, instance, schema):
                 subschema,
                 path=property,
                 schema_path=property,
+                _location=("properties", property),
             )
 
 
@@ -331,13 +354,25 @@ def maxProperties(validator, mP, instance, schema):
 
 def allOf(validator, allOf, instance, schema):
     for index, subschema in enumerate(allOf):
-        yield from validator.descend(instance, subschema, schema_path=index)
+        yield from validator.descend(
+            instance,
+            subschema,
+            schema_path=index,
+            _location=("allOf", index),
+        )
 
 
 def anyOf(validator, anyOf, instance, schema):
     all_errors = []
     for index, subschema in enumerate(anyOf):
-        errs = list(validator.descend(instance, subschema, schema_path=index))
+        errs = list(
+            validator.descend(
+                instance,
+                subschema,
+                schema_path=index,
+                _location=("anyOf", index),
+            ),
+        )
         if not errs:
             break
         all_errors.extend(errs)
@@ -349,12 +384,21 @@ def anyOf(validator, anyOf, instance, schema):
 
 
 def oneOf(validator, oneOf, instance, schema):
-    subschemas = enumerate(oneOf)
     all_errors = []
-    for index, subschema in subschemas:
-        errs = list(validator.descend(instance, subschema, schema_path=index))
+    first_valid = None
+    first_valid_index = None
+    for index, subschema in enumerate(oneOf):
+        errs = list(
+            validator.descend(
+                instance,
+                subschema,
+                schema_path=index,
+                _location=("oneOf", index),
+            ),
+        )
         if not errs:
             first_valid = subschema
+            first_valid_index = index
             break
         all_errors.extend(errs)
     else:
@@ -362,11 +406,16 @@ def oneOf(validator, oneOf, instance, schema):
             f"{instance!r} is not valid under any of the given schemas",
             context=all_errors,
         )
+        return
 
-    more_valid = [
-        each for _, each in subschemas
-        if validator.evolve(schema=each).is_valid(instance)
-    ]
+    more_valid = []
+    for index in range(first_valid_index + 1, len(oneOf)):
+        subschema = oneOf[index]
+        if validator.evolve(
+            schema=subschema,
+            _schema_path=(*validator._schema_path, "oneOf", index),
+        ).is_valid(instance):
+            more_valid.append(subschema)
     if more_valid:
         more_valid.append(first_valid)
         reprs = ", ".join(repr(schema) for schema in more_valid)
@@ -374,19 +423,42 @@ def oneOf(validator, oneOf, instance, schema):
 
 
 def not_(validator, not_schema, instance, schema):
-    if validator.evolve(schema=not_schema).is_valid(instance):
+    if validator.evolve(
+        schema=not_schema,
+        _schema_path=(*validator._schema_path, "not"),
+    ).is_valid(instance):
         message = f"{instance!r} should not be valid under {not_schema!r}"
         yield ValidationError(message)
 
 
 def if_(validator, if_schema, instance, schema):
-    if validator.evolve(schema=if_schema).is_valid(instance):
+    # On drafts which memoize conditional results, an ``if`` without any
+    # branch cannot affect validation, so don't run it for nothing; an
+    # unevaluated-* keyword will still run it (once, memoized) if it has any
+    # use. Older drafts retain their previous behavior of always evaluating.
+    if validator._EVALUATES and "then" not in schema and "else" not in schema:
+        return
+
+    if_schema_path = (*validator._schema_path, "if")
+    if validator.evaluate_if(
+        if_schema, instance, schema_path=if_schema_path,
+    ):
         if "then" in schema:
             then = schema["then"]
-            yield from validator.descend(instance, then, schema_path="then")
+            yield from validator.descend(
+                instance,
+                then,
+                schema_path="then",
+                _location=("then",),
+            )
     elif "else" in schema:
         else_ = schema["else"]
-        yield from validator.descend(instance, else_, schema_path="else")
+        yield from validator.descend(
+            instance,
+            else_,
+            schema_path="else",
+            _location=("else",),
+        )
 
 
 def unevaluatedItems(validator, unevaluatedItems, instance, schema):
@@ -418,6 +490,7 @@ def unevaluatedProperties(validator, unevaluatedProperties, instance, schema):
                 unevaluatedProperties,
                 path=property,
                 schema_path=property,
+                _location=("unevaluatedProperties",),
             ):
                 # FIXME: Include context for each unevaluated property
                 #        indicating why it's invalid under the subschema.
@@ -446,4 +519,5 @@ def prefixItems(validator, prefixItems, instance, schema):
             schema=subschema,
             schema_path=index,
             path=index,
+            _location=("prefixItems", index),
         )

@@ -1587,5 +1587,75 @@
                 "valid": true
             }
         ]
+    },
+    {
+        "description": "unevaluatedProperties written before if follows the single if result",
+        "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "unevaluatedProperties": false,
+            "properties": {"foo": {"const": 1}},
+            "if": {"required": ["foo"]},
+            "then": {"properties": {"bar": {}}},
+            "else": {"properties": {"baz": {}}}
+        },
+        "tests": [
+            {
+                "description": "the then branch's bar is evaluated",
+                "data": {"foo": 1, "bar": 2},
+                "valid": true
+            },
+            {
+                "description": "bar is unevaluated when the else branch is taken",
+                "data": {"bar": 2, "baz": 3},
+                "valid": false
+            },
+            {
+                "description": "the else branch's baz is evaluated",
+                "data": {"baz": 3},
+                "valid": true
+            },
+            {
+                "description": "foo is always evaluated by properties",
+                "data": {"foo": 1},
+                "valid": true
+            }
+        ]
+    },
+    {
+        "description": "the same subschema referenced twice keeps separate if results",
+        "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {
+                "branch": {
+                    "properties": {"trigger": {}},
+                    "if": {"required": ["trigger"]},
+                    "then": {"properties": {"then_prop": {}}},
+                    "else": {"properties": {"else_prop": {}}},
+                    "unevaluatedProperties": false
+                }
+            },
+            "properties": {
+                "first": {"$ref": "#/$defs/branch"},
+                "second": {"$ref": "#/$defs/branch"}
+            }
+        },
+        "tests": [
+            {
+                "description": "each reference takes its own branch at its own location",
+                "data": {
+                    "first": {"trigger": 1, "then_prop": 2},
+                    "second": {"else_prop": 3}
+                },
+                "valid": true
+            },
+            {
+                "description": "then_prop is unevaluated at the location taking else",
+                "data": {
+                    "first": {"trigger": 1, "then_prop": 2},
+                    "second": {"then_prop": 3}
+                },
+                "valid": false
+            }
+        ]
     }
 ]

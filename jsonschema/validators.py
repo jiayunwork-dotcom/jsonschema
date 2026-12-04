@@ -42,6 +42,49 @@ _VALIDATORS: dict[str, Validator] = {}
 _META_SCHEMAS = _utils.URIDict()
 
 
+class _EvaluationState:
+    """
+    Per-validation-run state.
+
+    A fresh instance is created whenever validation of an instance starts
+    from a public entry point, and is carried along to every sub-validator
+    reached during that single validation run.
+
+    It memoizes the results of conditional subschemas (``if``) and of each
+    item checked under ``contains``, keyed both by the location of the
+    condition in the schema (including any reference traversed to reach it)
+    and by the location of the evaluated value within the instance. The same
+    condition applied at the same instance location is therefore only ever
+    evaluated once per validation run, even when its result is needed both
+    for validation and for calculating unevaluated properties or items.
+
+    Each public validation call gets its own state, so interleaved or
+    abandoned validation runs never influence one another.
+    """
+
+    def __init__(self):
+        self._if_results: dict[tuple, bool] = {}
+        self._contains_results: dict[tuple, bool] = {}
+
+    def if_result(self, key):
+        try:
+            return True, self._if_results[key]
+        except KeyError:
+            return False, None
+
+    def remember_if_result(self, key, result):
+        self._if_results[key] = result
+
+    def contains_result(self, key):
+        try:
+            return True, self._contains_results[key]
+        except KeyError:
+            return False, None
+
+    def remember_contains_result(self, key, result):
+        self._contains_results[key] = result
+
+
 def __getattr__(name):
     if name == "ErrorTree":
         warnings.warn(
@@ -148,6 +191,7 @@ def create(
     applicable_validators: _typing.ApplicableValidators = methodcaller(
         "items",
     ),
+    evaluates: bool = False,
 ) -> type[Validator]:
     """
     Create a new validator class.
@@ -208,6 +252,14 @@ def create(
             implement similar behavior, you can typically ignore this argument
             and leave it at its default.
 
+        evaluates:
+
+            whether the dialect computes unevaluated properties or items.
+            When true, conditional keywords (``if`` and ``contains``) are
+            evaluated at most once per validation run at each schema and
+            instance location, with the result reused everywhere it is
+            needed within that run.
+
     Returns:
 
         a new `jsonschema.protocols.Validator` class
@@ -223,6 +275,12 @@ def create(
 
     @define
     class Validator:
+
+        # Whether this validator keeps a single, consistent view of the
+        # results of conditional keywords (``if`` and ``contains``) within
+        # one validation run, by memoizing each condition's result. Only
+        # validators which support unevaluated annotations need this.
+        _EVALUATES = evaluates
 
         VALIDATORS = dict(validators)  # noqa: RUF012
         META_SCHEMA = dict(meta_schema)  # noqa: RUF012
@@ -247,6 +305,31 @@ def create(
             default=None,
             kw_only=True,
             repr=False,
+        )
+        # The state shared by every sub-validation of a single validation
+        # run. It is ``None`` on a user-constructed validator and created
+        # afresh each time validation is entered from a public entry point.
+        _evaluation_state: _EvaluationState | None = field(
+            default=None,
+            kw_only=True,
+            repr=False,
+            eq=False,
+            alias="_evaluation_state",
+        )
+        # The location of the currently validated value within the root
+        # instance, and the location of the current subschema within the
+        # root schema (reference entries included).
+        _instance_path: tuple = field(
+            default=(),
+            kw_only=True,
+            repr=False,
+            alias="_instance_path",
+        )
+        _schema_path: tuple = field(
+            default=(),
+            kw_only=True,
+            repr=False,
+            alias="_schema_path",
         )
 
         def __init_subclass__(cls):
@@ -380,6 +463,17 @@ def create(
                 )
                 return
 
+            # A call reached from user-facing entry points (or from another
+            # keyword via ``is_valid``) starts a fresh, independent validation
+            # run. Nested calls reached via ``descend`` already carry the run's
+            # state and keep sharing it.
+            if self._EVALUATES and self._evaluation_state is None:
+                self = self.evolve(
+                    _evaluation_state=_EvaluationState(),
+                    _instance_path=(),
+                    _schema_path=(),
+                )
+
             for validator, k, v in validators:
                 errors = validator(self, v, instance, _schema) or ()
                 for error in errors:
@@ -402,6 +496,7 @@ def create(
             path=None,
             schema_path=None,
             resolver=None,
+            _location=None,
         ):
             if schema is True:
                 return
@@ -415,14 +510,31 @@ def create(
                 )
                 return
 
+            instance_path = self._instance_path
+            if path is not None:
+                instance_path = (*instance_path, path)
+            full_schema_path = self._schema_path
+            if _location is not None:
+                full_schema_path = (*full_schema_path, *_location)
+            elif schema_path is not None:
+                full_schema_path = (*full_schema_path, schema_path)
             if self._ref_resolver is not None:
-                evolved = self.evolve(schema=schema)
+                evolved = self.evolve(
+                    schema=schema,
+                    _instance_path=instance_path,
+                    _schema_path=full_schema_path,
+                )
             else:
                 if resolver is None:
                     resolver = self._resolver.in_subresource(
                         specification.create_resource(schema),
                     )
-                evolved = self.evolve(schema=schema, _resolver=resolver)
+                evolved = self.evolve(
+                    schema=schema,
+                    _resolver=resolver,
+                    _instance_path=instance_path,
+                    _schema_path=full_schema_path,
+                )
 
             for k, v in applicable_validators(schema):
                 validator = evolved.VALIDATORS.get(k)
@@ -459,6 +571,7 @@ def create(
                 raise exc from None
 
         def _validate_reference(self, ref, instance):
+            location = ("$ref", ref)
             if self._ref_resolver is None:
                 try:
                     resolved = self._resolver.lookup(ref)
@@ -469,20 +582,72 @@ def create(
                     instance,
                     resolved.contents,
                     resolver=resolved.resolver,
+                    _location=location,
                 )
             else:
                 resolve = getattr(self._ref_resolver, "resolve", None)
                 if resolve is None:
                     with self._ref_resolver.resolving(ref) as resolved:
-                        return self.descend(instance, resolved)
+                        return self.descend(
+                            instance,
+                            resolved,
+                            _location=location,
+                        )
                 else:
                     scope, resolved = resolve(ref)
                     self._ref_resolver.push_scope(scope)
 
                     try:
-                        return list(self.descend(instance, resolved))
+                        return list(
+                            self.descend(
+                                instance,
+                                resolved,
+                                _location=location,
+                            ),
+                        )
                     finally:
                         self._ref_resolver.pop_scope()
+
+        def evaluate_if(self, if_schema, instance, schema_path):
+            """
+            Return whether ``if_schema`` validates ``instance``.
+
+            Within a single validation run, the same ``if`` keyword reached
+            via ``schema_path`` and applied at the validator's current
+            instance location is evaluated at most once; later lookups reuse
+            the memoized result.
+            """
+            state = self._evaluation_state
+            if state is None:
+                return self.evolve(schema=if_schema).is_valid(instance)
+
+            key = (schema_path, self._instance_path)
+            found, result = state.if_result(key)
+            if not found:
+                result = self.evolve(schema=if_schema).is_valid(instance)
+                state.remember_if_result(key, result)
+            return result
+
+        def evaluate_contains(self, contains_schema, item, schema_path, index):
+            """
+            Return whether ``contains_schema`` validates the given item.
+
+            Within a single validation run, a given ``contains`` keyword,
+            applied to the array at the validator's current instance
+            location, evaluates each array index at most once; both the
+            keyword's matching count and any unevaluated-item calculation
+            reuse the memoized result.
+            """
+            state = self._evaluation_state
+            if state is None:
+                return self.evolve(schema=contains_schema).is_valid(item)
+
+            key = (schema_path, self._instance_path, index)
+            found, result = state.contains_result(key)
+            if not found:
+                result = self.evolve(schema=contains_schema).is_valid(item)
+                state.remember_contains_result(key, result)
+            return result
 
         def is_valid(self, instance, _schema=None):
             if _schema is not None:
@@ -621,6 +786,7 @@ def extend(
         format_checker=format_checker,
         id_of=validator.ID_OF,
         applicable_validators=validator._APPLICABLE_VALIDATORS,
+        evaluates=validator._EVALUATES,
     )
 
 
@@ -880,6 +1046,7 @@ Draft202012Validator = create(
     type_checker=_types.draft202012_type_checker,
     format_checker=_format.draft202012_format_checker,
     version="draft2020-12",
+    evaluates=True,
 )
 
 _LATEST_VERSION: type[Validator] = Draft202012Validator

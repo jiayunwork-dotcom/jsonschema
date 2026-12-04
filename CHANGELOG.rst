@@ -1,3 +1,10 @@
+Unreleased
+==========
+
+* Fix non-deterministic results from the draft 2020-12 validator when a custom ``format`` checker (or any other callback) returns different answers across calls.
+  Within a single validation run, an ``if`` condition is now evaluated at most once for any given schema and instance location, and each array index is checked at most once by a given ``contains`` keyword; the choice of ``then``/``else`` branch, the ``contains`` match count and the sets of evaluated properties and items all reuse the single memoized result.
+  Each call to ``iter_errors``, ``is_valid``, ``validate`` and ``public_errors`` gets its own independent memoization, so interleaved or abandoned validation runs never influence one another.
+
 v4.26.0
 =======
 

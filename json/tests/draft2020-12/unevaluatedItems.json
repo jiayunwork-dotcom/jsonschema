@@ -794,5 +794,52 @@
                 "valid": false
             }
         ]
+    },
+    {
+        "description": "unevaluatedItems written before contains sees the same contains results",
+        "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "unevaluatedItems": false,
+            "contains": {"const": "a"}
+        },
+        "tests": [
+            {
+                "description": "the matching item is evaluated, others are unevaluated",
+                "data": [ "a", "b" ],
+                "valid": false
+            },
+            {
+                "description": "every item matches contains",
+                "data": [ "a", "a" ],
+                "valid": true
+            },
+            {
+                "description": "no item matches contains",
+                "data": [ "b", "c" ],
+                "valid": false
+            }
+        ]
+    },
+    {
+        "description": "unevaluatedItems written before if follows the single if result",
+        "schema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "unevaluatedItems": false,
+            "if": {"prefixItems": [{"const": "a"}]},
+            "then": {"prefixItems": [{"const": "a"}, {"const": "b"}]},
+            "else": {"prefixItems": [{"const": "z"}]}
+        },
+        "tests": [
+            {
+                "description": "then branch evaluates the first two items",
+                "data": [ "a", "b", "c" ],
+                "valid": false
+            },
+            {
+                "description": "else branch evaluates only the first item",
+                "data": [ "z", "b" ],
+                "valid": false
+            }
+        ]
     }
 ]
